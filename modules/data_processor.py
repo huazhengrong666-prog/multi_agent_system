@@ -294,7 +294,7 @@ def _parse_mixed_dates(series: pd.Series) -> pd.Series:
     date_formats = DATA_PROCESSING_CONFIG["date_formats"]
 
     # 第一轮: 默认解析 (能处理大多数标准格式)
-    result = pd.to_datetime(series, errors="coerce")
+    result = pd.to_datetime(series, format="mixed", errors="coerce")
 
     # 第二轮: 对 NaT 的，尝试用指定格式逐行解析
     na_mask = result.isna()

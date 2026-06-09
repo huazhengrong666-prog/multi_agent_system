@@ -353,7 +353,7 @@ class DatabaseManager:
         # 日期列: 多格式解析
         time_en = FIELD_MAPPING.get("下单时间", "order_time")
         if time_en in df.columns:
-            df[time_en] = pd.to_datetime(df[time_en], errors="coerce")
+            df[time_en] = pd.to_datetime(df[time_en], format="mixed", errors="coerce")
             # 无法解析的用当前时间填充（避免 NOT NULL 约束报错）
             na_count = df[time_en].isna().sum()
             if na_count > 0:

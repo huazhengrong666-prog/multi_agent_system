@@ -1,10 +1,3 @@
-"""
-电商经营日报系统 —— Streamlit 网页看板 (Phase C 数据库版)
-=========================================================
-从 SQLite 数据库实时拉取数据，展示核心指标卡片和趋势图表。
-支持按日期切换，优雅处理无数据场景。
-"""
-
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,6 +10,7 @@ import streamlit as st
 # 项目根目录加入 path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from modules.agent_analyst import generate_insight
 from modules.data_processor import process
 from modules.db_manager import DatabaseManager
 from modules.report_generator import generate_pdf_bytes
@@ -230,7 +224,7 @@ def _build_daily_trend(df: pd.DataFrame) -> go.Figure:
         return fig
 
     df = df.copy()
-    df["_date"] = pd.to_datetime(df[order_time_col]).dt.date
+    df["_date"] = pd.to_datetime(df[order_time_col], format="mixed", errors="coerce").dt.date
 
     # 按日聚合
     daily = (
@@ -480,6 +474,57 @@ def render():
                 _build_metric_card(label, value_str, sub, is_warning=warn),
                 unsafe_allow_html=True,
             )
+
+    # ---- AI 诊断中枢 ----
+    insight = generate_insight(metrics, target_date_str)
+    # 判断来源标识
+    is_mock = insight.startswith("[AI 预生成]")
+    insight_badge = (
+        '<span style="'
+        'background:#6c757d;color:#fff;font-size:0.65rem;font-weight:600;'
+        'padding:2px 8px;border-radius:10px;margin-left:8px;'
+        '">MOCK</span>'
+        if is_mock else
+        '<span style="'
+        'background:linear-gradient(135deg,#4c6ef5,#7c3aed);color:#fff;font-size:0.65rem;font-weight:600;'
+        'padding:2px 8px;border-radius:10px;margin-left:8px;'
+        '">AI</span>'
+    )
+    insight_clean = insight.replace("[AI 预生成] ", "") if is_mock else insight
+
+    st.markdown(
+        f"""
+        <div style="
+            background: linear-gradient(135deg, #1a1b1e 0%, #25262b 100%);
+            border: 1px solid #373a40;
+            border-left: 4px solid #4c6ef5;
+            border-radius: 10px;
+            padding: 1.2rem 1.4rem;
+            margin-top: 0.8rem;
+            box-shadow: 0 2px 12px rgba(76, 110, 245, 0.10);
+        ">
+            <div style="
+                font-size: 0.75rem;
+                font-weight: 600;
+                color: #909296;
+                letter-spacing: 1px;
+                text-transform: uppercase;
+                margin-bottom: 0.6rem;
+            ">
+                🧠 首席分析师诊断{insight_badge}
+            </div>
+            <div style="
+                font-size: 0.88rem;
+                line-height: 1.75;
+                color: #c1c2c5;
+                font-weight: 400;
+            ">
+                {insight_clean}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     # ---- 预警条 ----
     if is_refund_warn:

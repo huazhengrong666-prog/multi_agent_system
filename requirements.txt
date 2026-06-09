@@ -8,6 +8,7 @@ streamlit>=1.28.0          # Web 看板
 pandas>=2.0.0              # 数据处理
 numpy>=1.24.0              # 数值计算
 openpyxl>=3.1.0            # Excel 读写 (xlsx)
+openai>=1.0.0              # LLM API 调用 (OpenAI 兼容接口，支持 DeepSeek 等)
 plotly>=5.17.0             # 交互式图表 (比 matplotlib 更适合 Streamlit)
 fpdf2>=2.7.0               # PDF 生成 (纯 Python，无需系统依赖)
 
