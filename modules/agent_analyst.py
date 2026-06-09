@@ -203,7 +203,7 @@ class AgentState(TypedDict):
 
     # 路由控制
     next_action: str
-    iteration_count: int
+    iteration_count: Annotated[int, operator.add]  # v4.2: Auditor 驳回时 +1
 
 
 # ============================================================================
@@ -285,7 +285,53 @@ def _llm_chat(
 
 
 # ============================================================================
-# Node 1: 数据洞察与策略分析师 (v4.0 — 注入决策者属性)
+# AgentState 不变式校验 (v4.2)
+# ============================================================================
+
+def _validate_state_invariants(state: AgentState, location: str = "") -> None:
+    """
+    在关键节点校验 AgentState 的逻辑一致性。
+
+    这些 invariant 如果被违反，意味着状态机出现了 bug，
+    继续执行可能产生基于错误状态的诊断结果。
+    """
+    iteration = state.get("iteration_count", 0)
+    evidence_count = len(state.get("evidence_data", []))
+    sql_count = len(state.get("sql_queries", []))
+
+    # I-1: 迭代次数不应超过最大限制
+    if iteration > MAX_ITERATIONS:
+        logger.error(
+            f"[Invariant] {location}: iteration_count={iteration} > MAX_ITERATIONS={MAX_ITERATIONS}"
+        )
+        raise AgentWorkflowError(
+            f"AgentState invariant violation: iteration_count ({iteration}) exceeds MAX_ITERATIONS ({MAX_ITERATIONS})"
+        )
+
+    # I-2: SQL 查询条数与证据条数应一致 (每条 SQL 产生一条 evidence)
+    if sql_count != evidence_count:
+        logger.warning(
+            f"[Invariant] {location}: sql_count={sql_count} != evidence_count={evidence_count}"
+        )
+
+    # I-3: 如果 draft_report 非空且 evidence 非空，draft 不应是纯占位符
+    draft = state.get("draft_report", "")
+    if draft and evidence_count > 0 and len(draft) < 10:
+        logger.warning(
+            f"[Invariant] {location}: draft_report 存在但过短 ({len(draft)} 字)"
+        )
+
+    # I-4: executed_actions 中的每条都应包含必要字段
+    for action in state.get("executed_actions", []):
+        if not isinstance(action, dict):
+            logger.warning(f"[Invariant] {location}: executed_action 不是 dict: {type(action)}")
+            continue
+        if "action_type" not in action:
+            logger.warning(f"[Invariant] {location}: executed_action 缺少 action_type")
+
+
+# ============================================================================
+# Node 1: 数据洞察与策略分析师 (v4.2 — 注入决策者属性 + 状态校验)
 # ============================================================================
 
 ANALYST_SYSTEM_PROMPT = """## 角色
@@ -350,7 +396,8 @@ ANALYST_SYSTEM_PROMPT = """## 角色
 
 
 def _analyst_node(state: AgentState) -> Dict[str, Any]:
-    """Node 1: 数据洞察与策略分析师。"""
+    """Node 1: 数据洞察与策略分析师 (v4.2)。"""
+    _validate_state_invariants(state, location="analyst_entry")
     logger.info(
         f"[Analyst] 进入 (iter={state.get('iteration_count', 0)}, "
         f"evidence={len(state.get('evidence_data', []))}, "
@@ -560,6 +607,7 @@ def _auditor_node(state: AgentState) -> Dict[str, Any]:
         return {
             "next_action": "rejected",
             "review_feedback": f"报告中包含违禁词汇: {', '.join(found_banned)}。请用具体数字和商品/渠道名称替换。",
+            "iteration_count": 1,  # v4.2: 驳回时递增，触发 MAX_ITERATIONS 守卫
         }
 
     # ---- 证据缺失检查 ----
@@ -598,10 +646,14 @@ def _auditor_node(state: AgentState) -> Dict[str, Any]:
 
     logger.info(f"[Auditor] 裁决: {verdict}" + (f" — {feedback[:80]}..." if feedback else ""))
 
-    return {
+    result: Dict[str, Any] = {
         "next_action": verdict,
         "review_feedback": feedback,
     }
+    # v4.2: 驳回时递增 iteration_count，使 MAX_ITERATIONS 循环守卫生效
+    if verdict == "rejected":
+        result["iteration_count"] = 1
+    return result
 
 
 # ============================================================================
@@ -1002,6 +1054,9 @@ def _generate_insight_impl(
         )
     finally:
         _tracer = None
+
+    # ---- v4.2: 工作流完成后校验状态一致性 ----
+    _validate_state_invariants(final_state, location="workflow_end")
 
     # ---- 提取最终产物 ----
     draft = final_state.get("draft_report", "").strip()

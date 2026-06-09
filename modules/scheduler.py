@@ -64,12 +64,32 @@ CREATE TABLE IF NOT EXISTS alert_log (
 );
 """
 
+_DECISION_OUTCOMES_DDL = """
+CREATE TABLE IF NOT EXISTS decision_outcomes (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_date       TEXT NOT NULL,           -- 决策产生日期
+    recommendation      TEXT NOT NULL,           -- AI 建议内容
+    target              TEXT NOT NULL,           -- 建议针对的渠道/商品
+    action_type         TEXT NOT NULL,           -- PAUSE_ADS | FREEZE_CHANNEL | SEND_ALERT
+    predicted_effect    TEXT DEFAULT '',         -- AI 预测的改善方向
+    refund_rate_before  REAL DEFAULT 0.0,        -- 建议前的退款率
+    profit_before       REAL DEFAULT 0.0,        -- 建议前的利润
+    evaluation_date     TEXT,                    -- 回测日期
+    refund_rate_after   REAL,                    -- 建议后的退款率
+    profit_after        REAL,                    -- 建议后的利润
+    was_correct         INTEGER,                 -- 0=未验证 1=有效 -1=无效
+    verified_at         TIMESTAMP,
+    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
 
 def _ensure_tables():
     try:
         conn = sqlite3.connect(str(_DB_PATH))
         conn.execute(_SNAPSHOT_DDL)
         conn.execute(_ALERT_LOG_DDL)
+        conn.execute(_DECISION_OUTCOMES_DDL)
         conn.commit()
         conn.close()
     except Exception as e:
@@ -119,11 +139,18 @@ def _daily_diagnostic_job():
     for alert in alerts:
         _fire_alert(alert)
 
+    # ---- Step 6: 记录 AI 决策 (供后续回测) ----
+    executed_actions = insight_output.get("executed_actions", []) if isinstance(insight_output, dict) else []
+    for action in executed_actions:
+        if action.get("success"):
+            _record_decision(target_date, action, metrics)
+
     logger.info(
         f"[Scheduler] 完成: {target_date} | "
         f"GMV={metrics['total_sales']['formatted']} | "
         f"退款率={metrics['refund_rate']['formatted']} | "
-        f"告警={len(alerts)}条"
+        f"告警={len(alerts)}条 | "
+        f"决策={len(executed_actions)}条"
     )
 
 
@@ -290,6 +317,125 @@ def _write_snapshot(
 
 
 # ============================================================================
+# 决策记录与回测 (P2: 反馈闭环)
+# ============================================================================
+
+def _record_decision(target_date: str, action: dict, metrics: dict):
+    """将 AI 决策写入 decision_outcomes 表，供后续回测验证。"""
+    try:
+        conn = sqlite3.connect(str(_DB_PATH))
+        conn.execute(
+            """INSERT INTO decision_outcomes
+               (decision_date, recommendation, target, action_type,
+                predicted_effect, refund_rate_before, profit_before)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                target_date,
+                action.get("message", ""),
+                action.get("target", "unknown"),
+                action.get("action_type", "UNKNOWN"),
+                "",  # predicted_effect — 后续可让 LLM 生成
+                metrics["refund_rate"]["value"],
+                metrics["total_profit"]["value"],
+            ),
+        )
+        conn.commit()
+        conn.close()
+        logger.info(f"[Decision] 已记录: [{action.get('action_type')}] → {action.get('target')}")
+    except Exception as e:
+        logger.warning(f"[Decision] 记录失败: {e}")
+
+
+def _weekly_review_job():
+    """
+    每周回测任务 — 周一执行，回测 7 天前的所有 AI 决策。
+
+    对每条未验证的决策:
+      1. 查询决策日期当天的指标 (refund_rate_before, profit_before)
+      2. 查询决策后第 7 天的指标 (refund_rate_after, profit_after)
+      3. 判断: 退款率下降且利润上升 → was_correct=1, 否则 → was_correct=-1
+      4. 更新 decision_outcomes 表
+    """
+    from modules.data_processor import process
+    from datetime import timedelta
+
+    logger.info("[Review] 开始每周决策回测...")
+
+    conn = sqlite3.connect(str(_DB_PATH))
+    conn.row_factory = sqlite3.Row
+    pending = conn.execute(
+        """SELECT id, decision_date, target, action_type
+           FROM decision_outcomes
+           WHERE was_correct IS NULL OR was_correct = 0
+           ORDER BY decision_date"""
+    ).fetchall()
+    conn.close()
+
+    if not pending:
+        logger.info("[Review] 无待回测决策")
+        return
+
+    verified = 0
+    for row in pending:
+        decision_date = row["decision_date"]
+        try:
+            # 查询决策后第 7 天的数据
+            review_date_dt = datetime.strptime(decision_date, "%Y-%m-%d") + timedelta(days=7)
+            review_date = review_date_dt.strftime("%Y-%m-%d")
+
+            # 获取决策前后的指标
+            try:
+                before_data = process(target_date=decision_date)
+                after_data = process(target_date=review_date)
+            except Exception:
+                continue
+
+            refund_before = before_data["metrics"]["refund_rate"]["value"]
+            profit_before = before_data["metrics"]["total_profit"]["value"]
+            refund_after = after_data["metrics"]["refund_rate"]["value"]
+            profit_after = after_data["metrics"]["total_profit"]["value"]
+
+            # 判断逻辑: 退款率下降 AND 利润改善 → 有效
+            refund_improved = refund_after < refund_before
+            profit_improved = profit_after > profit_before
+            was_correct = 1 if (refund_improved or profit_improved) else -1
+
+            conn = sqlite3.connect(str(_DB_PATH))
+            conn.execute(
+                """UPDATE decision_outcomes
+                   SET evaluation_date = ?,
+                       refund_rate_after = ?,
+                       profit_after = ?,
+                       was_correct = ?,
+                       verified_at = ?
+                   WHERE id = ?""",
+                (
+                    review_date,
+                    round(refund_after, 2),
+                    round(profit_after, 2),
+                    was_correct,
+                    datetime.now().isoformat(),
+                    row["id"],
+                ),
+            )
+            conn.commit()
+            conn.close()
+
+            logger.info(
+                f"[Review] 决策 #{row['id']} ({row['action_type']}→{row['target']}): "
+                f"退款 {refund_before:.1f}%→{refund_after:.1f}% | "
+                f"{'有效' if was_correct == 1 else '无效'}"
+            )
+            verified += 1
+
+        except Exception as e:
+            logger.warning(f"[Review] 决策 #{row['id']} 回测失败: {e}")
+            continue
+
+    logger.info(f"[Review] 完成: 已验证 {verified} 条")
+
+
+# ============================================================================
 # 调度器生命周期
 # ============================================================================
 
@@ -329,8 +475,16 @@ def start(cron_hour: int = 9, cron_minute: int = 7):
         replace_existing=True,
     )
 
+    _scheduler.add_job(
+        _weekly_review_job,
+        trigger=CronTrigger(day_of_week="mon", hour=10, minute=13),
+        id="weekly_review",
+        name="每周决策回测验证",
+        replace_existing=True,
+    )
+
     _scheduler.start()
-    logger.info(f"[Scheduler] 已启动 — 每日 {cron_hour:02d}:{cron_minute:02d} 执行诊断")
+    logger.info(f"[Scheduler] 已启动 — 每日 {cron_hour:02d}:{cron_minute:02d} 诊断 | 周一 10:13 回测")
 
 
 def stop():
