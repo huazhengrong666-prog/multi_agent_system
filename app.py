@@ -2,6 +2,9 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from dotenv import load_dotenv
+load_dotenv()  # 必须在 import config 之前加载，确保环境变量就绪
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -13,6 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from modules.agent_analyst import generate_insight
 from modules.data_processor import process
 from modules.db_manager import DatabaseManager
+from modules.exceptions import (
+    DataNotFoundError,
+    DatabaseConnectionError,
+    AgentWorkflowError,
+    ReportGenerationError,
+)
 from modules.report_generator import generate_pdf_bytes
 from config import (
     REPORT_CONFIG,
@@ -166,7 +175,7 @@ def get_latest_date_with_data() -> str:
             if hasattr(date_to, "strftime"):
                 return date_to.strftime("%Y-%m-%d")
             return str(date_to)[:10]
-    except Exception:
+    except (DatabaseConnectionError, OSError, ValueError):
         pass
     # fallback: 昨天
     return (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -178,7 +187,7 @@ def has_data_for_date(target_date: str) -> bool:
         db = DatabaseManager()
         df = db.query_by_date(target_date, target_date)
         return not df.empty
-    except Exception:
+    except (DatabaseConnectionError, OSError):
         return False
 
 
@@ -374,7 +383,7 @@ def render():
             max_date = datetime.strptime(max_date.strftime("%Y-%m-%d"), "%Y-%m-%d").date()
         else:
             max_date = default_date
-    except Exception:
+    except (DatabaseConnectionError, ValueError, TypeError):
         min_date = default_date - timedelta(days=90)
         max_date = default_date
 
@@ -393,6 +402,12 @@ def render():
     with st.spinner(f"正在加载 {target_date_str} 经营数据..."):
         try:
             result = load_dashboard_data(target_date_str)
+        except DataNotFoundError:
+            st.info("当前日期无交易数据，请选择其他日期。", icon="📅")
+            st.stop()
+        except DatabaseConnectionError as e:
+            st.error(f"数据库连接失败，请联系管理员。")
+            st.stop()
         except Exception as e:
             st.error(f"数据加载失败: {e}")
             st.stop()
@@ -476,7 +491,20 @@ def render():
             )
 
     # ---- AI 诊断中枢 ----
-    insight = generate_insight(metrics, target_date_str)
+    insight_output = generate_insight(metrics, target_date_str)
+
+    # ---- 鲁棒性: 兼容旧版 string 和新版 dict 两种返回值 ----
+    if isinstance(insight_output, dict):
+        insight = insight_output.get("insight", "")
+        executed_actions = insight_output.get("executed_actions", [])
+    elif isinstance(insight_output, str):
+        # 降级: 旧版或异常路径返回了纯字符串
+        insight = insight_output
+        executed_actions = []
+    else:
+        insight = str(insight_output)
+        executed_actions = []
+
     # 判断来源标识
     is_mock = insight.startswith("[AI 预生成]")
     insight_badge = (
@@ -525,6 +553,89 @@ def render():
         """,
         unsafe_allow_html=True,
     )
+
+    # ---- ⚡ 系统自动化反制日志 (v4.0 Action Execution) ----
+    if executed_actions:
+        st.markdown("---")
+        st.markdown(
+            """
+            <div style="
+                font-size: 0.72rem;
+                font-weight: 700;
+                color: #51cf66;
+                letter-spacing: 1.5px;
+                text-transform: uppercase;
+                margin-bottom: 0.5rem;
+                font-family: 'Courier New', monospace;
+            ">
+                ⚡ 系统自动化反制日志 · ACTION EXECUTION LOG
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        for action in executed_actions:
+            success = action.get("success", False)
+            action_type = action.get("action_type", "UNKNOWN")
+            target = action.get("target", "unknown")
+            message = action.get("message", "")
+            latency = action.get("latency_ms", "-")
+            timestamp = action.get("timestamp", "")
+
+            border_color = "#2b8a3e" if success else "#e03131"
+            bg_gradient_start = "#1a3a1e" if success else "#3a1a1a"
+            bg_gradient_end = "#1e2e1e" if success else "#2e1a1a"
+            icon = "✓" if success else "✗"
+
+            st.markdown(
+                f"""
+                <div style="
+                    background: linear-gradient(135deg, {bg_gradient_start} 0%, {bg_gradient_end} 100%);
+                    border: 1px solid {border_color};
+                    border-left: 4px solid {border_color};
+                    border-radius: 8px;
+                    padding: 1rem 1.2rem;
+                    margin-bottom: 0.6rem;
+                    font-family: 'Courier New', Consolas, monospace;
+                    box-shadow: 0 1px 6px rgba(81, 207, 102, 0.08);
+                ">
+                    <div style="display: flex; align-items: center; margin-bottom: 0.4rem;">
+                        <span style="
+                            background: {'#2b8a3e' if success else '#c92a2a'};
+                            color: #fff;
+                            font-size: 0.65rem;
+                            font-weight: 700;
+                            padding: 2px 8px;
+                            border-radius: 4px;
+                            margin-right: 10px;
+                        ">{icon} {'SUCCESS' if success else 'FAILED'}</span>
+                        <span style="
+                            color: #51cf66;
+                            font-size: 0.78rem;
+                            font-weight: 700;
+                        ">[{action_type}] → {target}</span>
+                    </div>
+                    <div style="
+                        color: #909296;
+                        font-size: 0.7rem;
+                        line-height: 1.6;
+                    ">
+                        {message}
+                    </div>
+                    <div style="
+                        color: #5c5f66;
+                        font-size: 0.65rem;
+                        margin-top: 0.4rem;
+                        display: flex;
+                        gap: 20px;
+                    ">
+                        <span>🕐 {timestamp[:19]}</span>
+                        <span>⏱ 延迟: {latency}ms</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
     # ---- 预警条 ----
     if is_refund_warn:
@@ -581,8 +692,24 @@ def _get_warning_threshold(metric_key: str) -> float:
 
 
 # ============================================================================
+# 后台调度器
+# ============================================================================
+
+def _init_scheduler():
+    """启动后台定时诊断引擎（仅在生产环境 / Streamlit 主线程中调用一次）。"""
+    try:
+        from modules.scheduler import start, is_running
+        if not is_running():
+            start(cron_hour=9, cron_minute=7)  # 每日 09:07 自动诊断
+    except Exception:
+        # 调度器启动失败不应阻止看板正常使用
+        pass
+
+
+# ============================================================================
 # 入口
 # ============================================================================
 
 if __name__ == "__main__":
+    _init_scheduler()
     render()

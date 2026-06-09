@@ -9,8 +9,12 @@ pandas>=2.0.0              # 数据处理
 numpy>=1.24.0              # 数值计算
 openpyxl>=3.1.0            # Excel 读写 (xlsx)
 openai>=1.0.0              # LLM API 调用 (OpenAI 兼容接口，支持 DeepSeek 等)
+langgraph>=1.0.0           # 多智能体有向图工作流编排
+langchain>=1.0.0           # LLM 链式调用框架
+langchain-openai>=1.0.0    # LangChain OpenAI 集成
 plotly>=5.17.0             # 交互式图表 (比 matplotlib 更适合 Streamlit)
 fpdf2>=2.7.0               # PDF 生成 (纯 Python，无需系统依赖)
+python-dotenv>=1.0.0       # 环境变量管理 (.env 文件加载)
 
 # ============================================================================
 # Phase C 扩展依赖 (可后续安装)
@@ -24,5 +28,5 @@ apscheduler>=3.10.0              # 定时任务
 # 开发依赖
 # ============================================================================
 
-# pytest>=7.4.0             # 单元测试
+pytest>=7.4.0              # 单元测试
 # ruff>=0.1.0               # 代码检查

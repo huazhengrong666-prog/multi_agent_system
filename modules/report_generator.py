@@ -401,14 +401,25 @@ def _get_warning(metric_key: str) -> float:
 
 if __name__ == "__main__":
     from modules.data_processor import process
-
-    TEST_FILE = str(
-        Path(__file__).resolve().parent.parent
-        / "data" / "mock" / "ecommerce_mock_data.csv"
-    )
+    from modules.db_manager import DatabaseManager
 
     print("正在生成测试 PDF...")
-    data = process(TEST_FILE)
+
+    # Phase C: 从数据库查询最新有数据的日期
+    db = DatabaseManager()
+    info = db.get_table_info()
+    if info["total_rows"] == 0:
+        print("[ERROR] 数据库中无数据，请先运行 db_manager.py 建库。")
+        sys.exit(1)
+
+    date_to = info["date_to"]
+    if hasattr(date_to, "strftime"):
+        test_date = date_to.strftime("%Y-%m-%d")
+    else:
+        test_date = str(date_to)[:10]
+
+    print(f"  使用日期: {test_date}")
+    data = process(target_date=test_date)
     pdf_bytes = generate_pdf_bytes(data)
 
     output_path = Path(__file__).resolve().parent.parent / "output" / "reports" / "test_report.pdf"

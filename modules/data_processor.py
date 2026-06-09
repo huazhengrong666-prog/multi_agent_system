@@ -151,9 +151,10 @@ def clean_data(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         logger.info(f"→ 列名映射完成: {len(actual_mapping)} 个字段")
 
     # ---- 第 3 步: 丢弃关键列为空的无效行 ----
+    # 通过 FIELD_MAPPING 将中文列名映射为英文，兼容 step 2 之后的列名
     drop_subset = [
-        en for en in DATA_PROCESSING_CONFIG["drop_na_subset"]
-        if en in df.columns
+        FIELD_MAPPING.get(en, en) for en in DATA_PROCESSING_CONFIG["drop_na_subset"]
+        if FIELD_MAPPING.get(en, en) in df.columns
     ]
     before = len(df)
     df = df.dropna(subset=drop_subset)
@@ -381,21 +382,21 @@ def _handle_outliers(df: pd.DataFrame, col: str) -> Dict[str, int]:
     outlier_mask = df[col] > upper_bound
     info["capped"] = int(outlier_mask.sum())
     if outlier_mask.sum() > 0:
-        df.loc[outlier_mask, col] = upper_bound
-        # 同步调整成本比例
+        # ── 成本联动缩放: 先保存原始金额，按比例缩放成本，再截尾 ──
         cost_en = FIELD_MAPPING.get("成本", "cost")
         if cost_en in df.columns:
-            df.loc[outlier_mask, cost_en] = (
-                df.loc[outlier_mask, cost_en] *
-                (upper_bound / (df.loc[outlier_mask, col] + upper_bound - upper_bound))
-            )
-            # 简化处理: 按比例缩放成本
-            original_amounts = df.loc[outlier_mask, col]
-            # 用截尾后的金额去重新计算成本比例
+            original_amounts = df.loc[outlier_mask, col].copy()
+            # 成本按比例缩放: cost_new = cost * (upper_bound / original_amount)
+            scale_ratio = upper_bound / original_amounts
+            df.loc[outlier_mask, cost_en] = df.loc[outlier_mask, cost_en] * scale_ratio
+            # 安全网: 成本绝不能超过截尾金额的 90%
             df.loc[outlier_mask, cost_en] = np.minimum(
                 df.loc[outlier_mask, cost_en],
-                upper_bound * 0.90  # 成本不超过截尾金额的 90%
+                upper_bound * 0.90,
             )
+
+        # 金额截尾（必须在成本缩放之后执行）
+        df.loc[outlier_mask, col] = upper_bound
 
     return info
 

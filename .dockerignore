@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environment
+.venv/
+venv/
+env/
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Data & output (已通过 volume 挂载)
+data/*.db
+data/mock/*.csv
+data/uploads/*
+output/reports/*.pdf
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# CI/CD
+.github/
+
+# Docs (optional)
+*.md
+!README.md
+
+# Tests (optional, comment out to include in image)
+# tests/
+.pytest_cache/
