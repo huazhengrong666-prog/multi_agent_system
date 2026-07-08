@@ -219,6 +219,36 @@ def format_metric_value(metric_key: str, value: float) -> str:
     return str(value)
 
 
+# ============================================================================
+# 十、竞品情报采集配置 (v5.0)
+# ============================================================================
+
+# 预设的行业/竞品 URL 模板 — 分析师可根据异常类型自动匹配对应 URL
+COMPETITIVE_URLS: Dict[str, List[str]] = {
+    # 平台政策公告
+    "platform_policy": [
+        "https://www.douyin.com/",
+        "https://www.kuaishou.com/",
+    ],
+    # 行业报告
+    "industry_report": [
+        "https://www.100ec.cn/",  # 电子商务研究中心
+    ],
+    # 竞品公开数据
+    "competitor_public": [
+        # 在此添加竞品落地页/公开数据 URL
+    ],
+}
+
+# 外部情报抓取配置
+COMPETITIVE_INTEL_CONFIG = {
+    "max_urls_per_query": 5,         # 单次最多抓取 URL 数
+    "fetch_timeout_seconds": 30,     # 单 URL 抓取超时
+    "content_truncate_chars": 10000, # 单 URL 内容截断长度（防 LLM 上下文溢出）
+    "cache_ttl_seconds": 600,        # 缓存有效期（10 分钟）
+}
+
+
 # 防止被 import 时执行，但允许直接运行此文件做配置自检
 if __name__ == "__main__":
     print("=" * 60)

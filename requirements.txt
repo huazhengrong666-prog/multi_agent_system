@@ -22,6 +22,9 @@ python-dotenv>=1.0.0       # 环境变量管理 (.env 文件加载)
 
 # streamlit-authenticator>=0.3.0   # 登录鉴权
 apscheduler>=3.10.0              # 定时任务
+httpx>=0.27.0                  # 异步 HTTP 客户端 (v5.0: 外部竞品情报抓取)
+beautifulsoup4>=4.12.0         # HTML 解析器 (v5.0: 网页→Markdown 清洗)
+brotli>=1.1.0                  # Brotli 解压 (v5.0: 部分网站使用 br 压缩, httpx 需此依赖解压)
 # requests>=2.31.0                 # 企业微信 / 邮件 API 调用
 
 # ============================================================================

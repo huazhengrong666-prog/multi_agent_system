@@ -1,13 +1,12 @@
 # 🧠 电商经营日报系统 — AI-Native E-Commerce Operations Intelligence
 
-> 一个 4 节点多智能体协同诊断引擎驱动的电商经营中枢。
+> **v5.0** — 5 节点多智能体协同诊断引擎 + 外部竞品情报采集。
 > 每日自动拉取订单数据，完成清洗、聚合、可视化，并由 LangGraph 编排的 AI Agent 团队生成 CEO 级战术建议——包括可直接下达的物理干预指令。
 
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.58-FF4B4B?logo=streamlit)](https://streamlit.io/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-1.0-1C3C3C?logo=langchain)](https://langchain.com/)
 [![DeepSeek](https://img.shields.io/badge/LLM-DeepSeek%20Chat-536DFE)](https://platform.deepseek.com/)
-[![Tests](https://img.shields.io/badge/tests-40%20passed-brightgreen)](tests/)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker)](Dockerfile)
 
 ---
@@ -20,26 +19,37 @@
 2. **分析滞后** — 靠 Excel 手工做透视表，等到发现问题时已经晚了 3 天
 3. **决策空泛** — "加强品控" 这类建议没有具体到商品/渠道，无法执行
 4. **AI 不可信** — 通用 LLM 的幻觉风险让团队不敢把诊断结果用于实际决策
+5. **内外割裂** (v5.0) — 只看内部数据，不知道竞品降价/平台政策变化/行业趋势
 
-本系统的回答：**一个由数据驱动、AI 诊断、人工审核三重保障的自动化日报流水线。**
+本系统的回答：**一个由内部数据 + 外部情报 + AI 诊断 + 人工审核四重保障的自动化日报流水线。**
 
 ---
 
 ## 🏗️ 架构
 
 ```
-CSV/Excel → SQLite → 清洗流水线 → 8大指标计算
-                                    │
-                    ┌───────────────┴───────────────┐
-                    ▼                               ▼
-            Streamlit 看板                  LangGraph Agent 团队
-            • 指标卡片                      Analyst → SQL Architect
-            • 趋势图 / 渠道饼图                  → Auditor → Executor
-            • AI 诊断面板                        ↓
-            • PDF 一键导出              <ACTION> 物理干预指令
-                                            ↓
-                                    APScheduler 每日自动触发
-                                    → 阈值告警 → 快照持久化
+                    ┌─────────────────────────────┐
+                    │     CSV/Excel → SQLite       │
+                    │     10步清洗 → 8大指标        │
+                    └─────────────┬───────────────┘
+                                  │
+          ┌───────────────────────┼───────────────────────┐
+          ▼                       ▼                       ▼
+   Streamlit 看板         LangGraph 5-Node        APScheduler
+   • 指标卡片              Agent 团队               每日 09:07 自动
+   • 趋势图/饼图          ┌──────────────┐          • 阈值告警
+   • AI 诊断面板          │ 分析师        │          • 快照持久化
+   • Action 日志          │   ↙     ↓    ↘│          • 决策回测
+   • PDF 导出             │ SQL   竞品    │
+                          │ 架构师 情报   │
+                          │   ↘     ↓    ↙│
+                          │   审核员       │
+                          │     ↓         │
+                          │   执行官       │
+                          └──────────────┘
+                             ↓
+                      <ACTION> 物理干预指令
+                      PAUSE_ADS / FREEZE_CHANNEL
 ```
 
 完整架构文档 → [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -52,7 +62,7 @@ CSV/Excel → SQLite → 清洗流水线 → 8大指标计算
 - Python 3.12+
 - DeepSeek API Key ([免费注册](https://platform.deepseek.com/))
 
-### 方式一：本地运行 (3 步)
+### 本地运行 (3 步)
 
 ```bash
 # 1. 克隆 & 安装依赖
@@ -64,11 +74,12 @@ cp .env.example .env
 # 编辑 .env，填入 DEEPSEEK_API_KEY=sk-your_key_here
 
 # 3. 初始化数据库 & 启动
+python generate_mock_data.py          # 生成 2000 条模拟数据
 python -m modules.db_manager          # 一键 CSV → SQLite 建库
 streamlit run app.py                  # 启动看板 → http://localhost:8501
 ```
 
-### 方式二：Docker 一键启动
+### Docker 一键启动
 
 ```bash
 docker compose up -d
@@ -92,30 +103,43 @@ docker compose up -d
 | Top 10 商品 | 按销售额排行 |
 | Top 10 渠道 | 按销售额排行 |
 
-### AI 诊断中枢 (LangGraph 4-Node)
+### AI 诊断中枢 (LangGraph 5-Node, v5.0)
 
 ```
 分析师 (DataAnalyst)
-  │ "退款率 6.1%，需下钻分析"
-  ▼
-SQL 架构师 (SqlArchitect)
-  │ SELECT product_name, SUM(refund_amount) ... GROUP BY product_name
-  ▼
-分析师 (DataAnalyst)
-  │ "「蓝牙耳机」退款 18.2%，净亏损 CNY 5,200，建议暂停抖音渠道广告投放"
-  ▼
-审核员 (Auditor)
-  │ ✓ 数据校验通过 / ✗ 驳回 (幻觉检测)
-  ▼
-执行官 (ActionExecutor)
-  │ ⚡ PAUSE_ADS → 抖音直播
-  ▼
-诊断报告 + 执行日志
+  │ 分析 8 大指标 + SQL 证据 + 外部情报
+  ├─ query_data ──→ SQL 架构师 (SqlArchitect)
+  │                   SELECT ... GROUP BY ... → evidence
+  ├─ query_external → 竞品情报 (CompetitiveIntel)  ← v5.0 新增
+  │                    URL 抓取 → Markdown → external_data
+  └─ submit_draft ──→ 审核员 (Auditor)
+                        ├─ ✓ 批准 → 检查 <ACTION> 标签
+                        └─ ✗ 驳回 → 回到分析师 (max 3 次循环)
+                                      ↓
+                              执行官 (ActionExecutor)
+                              ⚡ PAUSE_ADS / SEND_ALERT / FREEZE_CHANNEL
 ```
+
+### v5.0 新增: 外部竞品情报采集
+
+分析师不仅可以通过 SQL 下钻内部数据，还可以请求抓取外部网页：
+
+- 竞品价格/促销信息（竞品落地页 → Markdown）
+- 平台政策公告（抖音/快手/淘宝规则页面）
+- 行业报告（电商研究中心等公开数据）
+
+**技术特性**:
+- 异步 httpx 抓取 + 同步包装（兼容 LangGraph 节点）
+- HTML → 干净 Markdown（剔除 27 种垃圾标签: script/style/nav/footer/iframe 等）
+- 内存缓存（10 分钟 TTL，避免重复抓取）
+- Brotli 自适应解压（自动检测 brotli 可用性）
+- 错误隔离（网络故障不阻断主工作流）
+- 内容截断（单 URL 10,000 字符，防 LLM 上下文溢出）
 
 ### 自动化调度 (APScheduler)
 
 - **每日 09:07** — 自动执行 T+1 诊断流水线
+- **每周一 10:13** — 回测 7 天前的 AI 决策是否有效
 - **阈值检测** — 退款率 >5% 黄色告警 / >10% 红色告警 / 亏损告警 / 渠道集中度告警
 - **快照持久化** — 每日指标 + AI 诊断摘要写入 `daily_snapshots` 表
 - **全链路 Trace** — 每次 Agent 运行自动记录每节点耗时到 `agent_traces` 表
@@ -127,7 +151,7 @@ SQL 架构师 (SqlArchitect)
 → 日期解析 (含微秒) → 类型转换 → 布尔规范 → IQR异常值截尾 → 渠道规范
 ```
 
-### 异常检测与降级
+### 异常检测与降级 (4 层防护)
 
 | 场景 | 策略 |
 |------|------|
@@ -142,32 +166,38 @@ SQL 架构师 (SqlArchitect)
 
 ```
 multi_agent_system/
-├── app.py                      # Streamlit 看板入口
-├── config.py                   # 集中配置 (阈值/字段映射/UI)
-├── requirements.txt            # 依赖清单
-├── .env.example                # 环境变量模板
-├── Dockerfile                  # Docker 镜像
-├── docker-compose.yml          # 一键部署编排
-├── ARCHITECTURE.md             # 系统架构白皮书
+├── app.py                        # Streamlit 看板入口
+├── config.py                     # 集中配置 (阈值/字段映射/UI/竞品URL)
+├── main_automation.py            # 自动化调度入口
+├── generate_mock_data.py         # 模拟数据生成器
+├── requirements.txt              # 依赖清单
+├── .env.example                  # 环境变量模板
+├── Dockerfile                    # Docker 镜像
+├── docker-compose.yml            # 一键部署编排
+├── ARCHITECTURE.md               # 系统架构白皮书
+├── DEEP_QUESTIONS.md             # 未解决问题与深层分析
 │
 ├── modules/
-│   ├── db_manager.py           # SQLite 管理 (建库/索引/查询)
-│   ├── data_processor.py       # 数据清洗 + 8大指标计算
-│   ├── agent_analyst.py        # LangGraph 4-Node Agent 工作流
-│   ├── agent_tracer.py         # Agent 全链路可观测性
-│   ├── report_generator.py     # PDF 日报生成 (fpdf2)
-│   ├── scheduler.py            # APScheduler 自动诊断告警
-│   └── exceptions.py           # 业务异常类体系 (11 类)
+│   ├── db_manager.py             # SQLite 管理 (建库/索引/查询)
+│   ├── data_processor.py         # 数据清洗 + 8大指标计算
+│   ├── agent_analyst.py          # LangGraph 5-Node Agent 工作流 (v5.0)
+│   ├── competitive_intel.py      # 外部竞品情报采集 (v5.0 新增)
+│   ├── agent_tracer.py           # Agent 全链路可观测性
+│   ├── auditor_evaluator.py      # 审核员效能评估
+│   ├── report_generator.py       # PDF 日报生成 (fpdf2)
+│   ├── scheduler.py              # APScheduler 自动诊断告警
+│   └── exceptions.py             # 业务异常类体系 (11 类)
 │
 ├── tests/
 │   ├── __init__.py
-│   └── test_data_processor.py  # 40 个单元测试
+│   ├── test_data_processor.py    # 数据处理单元测试
+│   └── test_agent_state.py       # Agent 状态测试
 │
 └── data/
-    ├── ecommerce.db            # SQLite 数据库
+    ├── ecommerce.db              # SQLite 数据库
     ├── mock/
-    │   └── ecommerce_mock_data.csv  # 模拟数据
-    └── uploads/                # 文件上传暂存
+    │   └── ecommerce_mock_data.csv  # 2000 条模拟数据
+    └── uploads/                  # 文件上传暂存
 ```
 
 ---
@@ -176,8 +206,8 @@ multi_agent_system/
 
 ```bash
 pytest -v tests/
-# 40 passed — 覆盖: 除零保护 / IQR截尾 / 负数修正 / 微秒日期解析 /
-#         14种退款标记 / 清洗流水线 / 数据库集成
+# 覆盖: 除零保护 / IQR截尾 / 负数修正 / 微秒日期解析 /
+#       14种退款标记 / 清洗流水线 / 数据库集成 / Agent 状态校验
 ```
 
 ---
@@ -191,7 +221,7 @@ pytest -v tests/
 
 ---
 
-## 📊 技术栈
+## 📊 技术栈 (v5.0)
 
 | 层 | 技术 |
 |----|------|
@@ -199,6 +229,7 @@ pytest -v tests/
 | 数据处理 | Pandas, NumPy, openpyxl |
 | AI 编排 | LangGraph (StateGraph), LangChain |
 | LLM | DeepSeek Chat (OpenAI 兼容接口) |
+| 外部采集 | httpx, BeautifulSoup4, brotli |
 | 存储 | SQLite (WAL 模式, 表达式索引) |
 | 调度 | APScheduler (BackgroundScheduler) |
 | 报告 | fpdf2 (中文 PDF) |
@@ -211,10 +242,12 @@ pytest -v tests/
 
 - [x] Phase A-D: 数据处理 + 看板 + Agent 诊断 + 自动化调度
 - [x] Phase E: 全链路 Trace + 异常体系 + Docker 化
+- [x] **Phase E.5 (v5.0): 外部竞品情报采集 + 5 节点 LangGraph 工作流**
 - [ ] Phase F: 用户认证 (streamlit-authenticator)
-- [ ] Phase G: 多日期对比分析 + 商品/渠道下钻视图
+- [ ] Phase G: 搜索引擎关键词检索 (Tavily/Bing API)
 - [ ] Phase H: 企业微信/钉钉/邮件真实推送
 - [ ] Phase I: FastAPI 微服务拆分 + PostgreSQL 迁移
+- [ ] Phase J: 前端升级 React + Agent 可视化编排面板
 
 ---
 

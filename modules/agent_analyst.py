@@ -44,6 +44,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional, TypedDict
 
+from modules.competitive_intel import fetch_external_intel
+
 from dotenv import load_dotenv
 load_dotenv()  # 确保 DEEPSEEK_API_KEY 从 .env 文件加载后对 _llm_chat() 可见
 
@@ -196,6 +198,10 @@ class AgentState(TypedDict):
     evidence_data: Annotated[List[Dict[str, Any]], operator.add]
     executed_actions: Annotated[List[Dict[str, Any]], operator.add]  # v4.0 新增
 
+    # v5.0: 外部竞品情报 (append-only)
+    external_data: Annotated[List[Dict[str, Any]], operator.add]
+    competitive_queries: Annotated[List[str], operator.add]
+
     # 中间产物
     data_request: str
     draft_report: str
@@ -341,7 +347,8 @@ ANALYST_SYSTEM_PROMPT = """## 角色
 你收到的输入包含:
 1. **宏观指标** (macro_metrics): 当日 8 大经营指标
 2. **已有证据** (evidence_data): SQL 查询返回的微观明细 (可能为空)
-3. **审核反馈** (review_feedback): 上一轮审核员的驳回意见 (可能为空)
+3. **外部情报** (external_data): 竞品/行业网页抓取结果 (可能为空, v5.0)
+4. **审核反馈** (review_feedback): 上一轮审核员的驳回意见 (可能为空)
 
 ## 决策规则
 
@@ -356,7 +363,15 @@ ANALYST_SYSTEM_PROMPT = """## 角色
 {"action": "query_data", "data_request": "<用自然语言描述你需要查询的数据维度和目的>"}
 ```
 
-### 如果 evidence_data 已有数据 或 指标无明显异常:
+### 如果外部情报不足 且 你需要行业/竞品背景来解读异常:
+→ 请求外部情报抓取。输出:
+```json
+{"action": "query_external", "data_request": "<需要抓取的竞品/行业 URL, 每行一个>"}
+```
+**注意**: query_external 仅用于抓取行业报告、竞品公开数据、平台政策等外部网页。
+          同一轮中只能选择 query_data 或 query_external 之一，优先 query_data。
+
+### 如果 evidence_data 已有数据 或 external_data 已有情报 或 指标无明显异常:
 → 你基于所有证据撰写诊断草案。输出:
 ```json
 {"action": "submit_draft", "draft_report": "<诊断报告全文>"}
@@ -365,10 +380,11 @@ ANALYST_SYSTEM_PROMPT = """## 角色
 ## 诊断报告写作纪律
 1. **绝对禁止**: "赋能"、"抓手"、"联动发力"、"多维度协同"、"深度挖掘"、"闭环"、"拉通"、"对齐"、"颗粒度"、"引爆"、"破圈"、"底层逻辑"、"顶层设计"、"组合拳"、"护城河"、"降维打击"、"弯道超车"、"高举高打"
 2. 必须引用 evidence_data 中的精确数字（商品名、金额、退款笔数）
-3. 必须指认到具体商品 / 渠道 / 类目名称
-4. 战术建议必须是 CEO 可以直接下达的命令
-5. 不超过 400 字
-6. 如果存在 review_feedback，必须针对性修改
+3. 如有 external_data, 必须将内部数据与外部行情进行交叉对比
+4. 必须指认到具体商品 / 渠道 / 类目名称
+5. 战术建议必须是 CEO 可以直接下达的命令
+6. 不超过 400 字
+7. 如果存在 review_feedback，必须针对性修改
 
 ## ⚡ 战术决策者属性 (v4.0 新增)
 
@@ -396,11 +412,12 @@ ANALYST_SYSTEM_PROMPT = """## 角色
 
 
 def _analyst_node(state: AgentState) -> Dict[str, Any]:
-    """Node 1: 数据洞察与策略分析师 (v4.2)。"""
+    """Node 1: 数据洞察与策略分析师 (v5.0 — 支持外部竞品情报)。"""
     _validate_state_invariants(state, location="analyst_entry")
     logger.info(
         f"[Analyst] 进入 (iter={state.get('iteration_count', 0)}, "
         f"evidence={len(state.get('evidence_data', []))}, "
+        f"external={len(state.get('external_data', []))}, "
         f"feedback={'有' if state.get('review_feedback') else '无'})"
     )
 
@@ -427,6 +444,29 @@ def _analyst_node(state: AgentState) -> Dict[str, Any]:
         parts.append(f"## 已执行的 SQL ({len(sql_history)} 条)")
         for i, q in enumerate(sql_history, 1):
             parts.append(f"{i}. {q}")
+
+    # v5.0: 外部竞品情报
+    external = state.get("external_data", [])
+    if external:
+        parts.append("")
+        parts.append(f"## 外部行业/竞品情报 ({len(external)} 条)")
+        for i, ext in enumerate(external, 1):
+            url = ext.get("url", "?")
+            error = ext.get("error")
+            if error:
+                parts.append(f"### 情报 {i}: {url} (抓取失败: {error})")
+            else:
+                md = ext.get("markdown", "")[:3000]  # 每条截断 3000 字符
+                parts.append(f"### 情报 {i}: {url}")
+                parts.append(md)
+                parts.append("---")
+
+    comp_queries = state.get("competitive_queries", [])
+    if comp_queries:
+        parts.append("")
+        parts.append(f"## 已抓取的 URL ({len(comp_queries)} 个)")
+        for i, u in enumerate(comp_queries, 1):
+            parts.append(f"{i}. {u}")
 
     feedback = state.get("review_feedback", "")
     if feedback:
@@ -459,6 +499,9 @@ def _analyst_node(state: AgentState) -> Dict[str, Any]:
     if action == "query_data":
         result["data_request"] = parsed.get("data_request", "")
         logger.info(f"[Analyst] → query_data: {result['data_request'][:80]}...")
+    elif action == "query_external":
+        result["data_request"] = parsed.get("data_request", "")
+        logger.info(f"[Analyst] → query_external: {result['data_request'][:120]}...")
     elif action == "submit_draft":
         result["draft_report"] = parsed.get("draft_report", "")
         logger.info(f"[Analyst] → submit_draft: {len(result['draft_report'])} 字")
@@ -710,13 +753,61 @@ def _action_executor_node(state: AgentState) -> Dict[str, Any]:
 
 
 # ============================================================================
-# 路由函数 (v4.0 升级)
+# Node 5: 外部竞品情报采集 (v5.0 新增)
+# ============================================================================
+
+def _competitive_intel_node(state: AgentState) -> Dict[str, Any]:
+    """Node 5: 竞品情报采集。解析 data_request 中的 URL 并抓取网页内容。"""
+    data_request = state.get("data_request", "").strip()
+    logger.info(f"[CompetitiveIntel] 收到请求: {data_request[:120]}...")
+
+    # 从 data_request 中提取 URL（按行解析，每行一个 URL）
+    urls: List[str] = []
+    for line in data_request.splitlines():
+        line = line.strip()
+        # 匹配 http/https URL
+        if line.lower().startswith("http://") or line.lower().startswith("https://"):
+            urls.append(line)
+        # 跳过纯文本描述行（"请抓取某行业报告" → 无 URL，记录但不抓取）
+
+    if not urls:
+        logger.warning("[CompetitiveIntel] 未提取到有效 URL，返回空结果")
+        return {
+            "competitive_queries": [data_request],
+            "external_data": [{"error": "未提供有效 URL", "url": "", "markdown": ""}],
+        }
+
+    results: List[Dict[str, Any]] = []
+    fetched_urls: List[str] = []
+
+    for url in urls:
+        result = fetch_external_intel(url)
+        results.append(result)
+        fetched_urls.append(url)
+
+    logger.info(
+        f"[CompetitiveIntel] 抓取完成: {len(urls)} URL, "
+        f"成功={sum(1 for r in results if not r.get('error'))}, "
+        f"失败={sum(1 for r in results if r.get('error'))}"
+    )
+
+    return {
+        "competitive_queries": fetched_urls,
+        "external_data": results,
+    }
+
+
+# ============================================================================
+# 路由函数 (v5.0 升级)
 # ============================================================================
 
 def _route_from_analyst(state: AgentState) -> str:
+    """v5.0: 分析师三路分流 → SQL架构师 / 竞品情报 / 审核员。"""
     action = state.get("next_action", "submit_draft")
     if action == "query_data" and state.get("iteration_count", 0) < MAX_ITERATIONS:
         return "query_data"
+    if action == "query_external" and state.get("iteration_count", 0) < MAX_ITERATIONS:
+        return "query_external"
     return "submit_draft"
 
 
@@ -778,29 +869,37 @@ def _traced_node(node_name: str, fn):
 # ============================================================================
 
 def _build_graph():
-    """构建并编译 StateGraph 工作流 (4节点拓扑)。"""
+    """构建并编译 StateGraph 工作流 (v5.0: 5节点拓扑 + 外部竞品情报)。"""
     from langgraph.graph import StateGraph, END
 
     workflow = StateGraph(AgentState)
 
-    # ---- 注册节点 (v4.1: 全链路 Trace 包裹) ----
-    workflow.add_node("analyst",          _traced_node("analyst", _analyst_node))
-    workflow.add_node("sql_architect",    _traced_node("sql_architect", _sql_architect_node))
-    workflow.add_node("auditor",          _traced_node("auditor", _auditor_node))
-    workflow.add_node("action_executor",  _traced_node("action_executor", _action_executor_node))
+    # ---- 注册节点 (v5.0: 新增 competitive_intel) ----
+    workflow.add_node("analyst",            _traced_node("analyst", _analyst_node))
+    workflow.add_node("sql_architect",      _traced_node("sql_architect", _sql_architect_node))
+    workflow.add_node("competitive_intel",  _traced_node("competitive_intel", _competitive_intel_node))
+    workflow.add_node("auditor",            _traced_node("auditor", _auditor_node))
+    workflow.add_node("action_executor",    _traced_node("action_executor", _action_executor_node))
 
     # ---- 入口 ----
     workflow.set_entry_point("analyst")
 
-    # ---- 分析师 → SQL架构师 或 审核员 ----
+    # ---- 分析师 → SQL架构师 / 竞品情报 / 审核员 (v5.0: 三路分流) ----
     workflow.add_conditional_edges(
         "analyst",
         _route_from_analyst,
-        {"query_data": "sql_architect", "submit_draft": "auditor"},
+        {
+            "query_data": "sql_architect",
+            "query_external": "competitive_intel",
+            "submit_draft": "auditor",
+        },
     )
 
     # ---- SQL 架构师 → 回到分析师 ----
     workflow.add_edge("sql_architect", "analyst")
+
+    # ---- 竞品情报 → 回到分析师 (v5.0) ----
+    workflow.add_edge("competitive_intel", "analyst")
 
     # ---- 审核员 → 驳回(回分析师) 或 通过(END) 或 有ACTION(执行官) ----
     workflow.add_conditional_edges(
@@ -817,7 +916,7 @@ def _build_graph():
     workflow.add_edge("action_executor", END)
 
     compiled = workflow.compile()
-    logger.info("[LangGraph] 工作流编译完成: 4 节点, ActionExecution 拓扑")
+    logger.info("[LangGraph] 工作流编译完成: 5 节点 (含竞品情报), ActionExecution 拓扑")
     return compiled
 
 
@@ -1025,6 +1124,8 @@ def _generate_insight_impl(
         "sql_queries": [],
         "evidence_data": [],
         "executed_actions": [],
+        "external_data": [],
+        "competitive_queries": [],
         "data_request": "",
         "draft_report": "",
         "review_feedback": "",
